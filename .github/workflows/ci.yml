@@ -17,7 +17,7 @@ jobs:
           cache: true
       - name: Check max 400 lines per Go file
         run: |
-          bad=$(find cmd internal tests -name '*.go' -exec awk 'END { if (NR > 400) print FILENAME ":" NR }' {} +)
+          bad=$(find cmd internal tests -name '*.go' -exec sh -c 'for f; do n=$(wc -l < "$f"); if [ "$n" -gt 400 ]; then echo "$f:$n"; fi; done' _ {} +)
           if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
       - name: Run tests
         run: go test -count=1 -timeout 2m ./...
