@@ -12,7 +12,8 @@ import (
 	"renstra/internal/store"
 )
 
-func (s *Server) reloadUIFS() {
+// ReloadUIFS reloads the active UI filesystem (local override -> synced cache -> embedded).
+func (s *Server) ReloadUIFS() {
 	root, src, ver := ResolveUIFS(s.opts.HomeDir, s.embeddedUI)
 	s.uiMu.Lock()
 	s.uiRoot = root
@@ -68,7 +69,7 @@ func (s *Server) handleUISync(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.reloadUIFS()
+	s.ReloadUIFS()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ui_version": manifest.UIVersion, "source": "synced"})
 }
 
@@ -81,8 +82,9 @@ func (s *Server) handleUIReset(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.reloadUIFS()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "source": "embedded"})
+	s.ReloadUIFS()
+	_, src, ver := s.activeUIFS()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "source": src, "ui_version": ver})
 }
 
 func (s *Server) handleTurns(w http.ResponseWriter, r *http.Request) {
@@ -186,11 +188,12 @@ func (s *Server) handleCronSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "schedule dan prompt wajib diisi"})
 		return
 	}
-	next, err := cron.NextAfter(req.Schedule, time.Now(), time.Local)
+	normSched, next, err := cron.NormalizeSchedule(req.Schedule, time.Now(), time.Local)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "jadwal cron tidak valid: " + err.Error()})
 		return
 	}
+	req.Schedule = normSched
 	if req.ID > 0 {
 		if err := s.opts.Store.UpdateJob(r.Context(), req.ID, req.Schedule, req.Prompt); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

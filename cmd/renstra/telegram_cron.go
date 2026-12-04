@@ -52,16 +52,16 @@ func (h *telegramHandler) handleCronCmd(ctx context.Context, chatID int64, arg s
 		if sched == "" || prompt == "" {
 			return "Jadwal dan prompt tidak boleh kosong.", nil
 		}
-		next, err := cron.NextAfter(sched, time.Now(), time.Local)
+		normSched, next, err := cron.NormalizeSchedule(sched, time.Now(), time.Local)
 		if err != nil {
 			return "", fmt.Errorf("jadwal cron tidak valid: %w", err)
 		}
-		id, err := h.store.AddJob(ctx, chatID, sched, prompt)
+		id, err := h.store.AddJob(ctx, chatID, normSched, prompt)
 		if err != nil {
 			return "", err
 		}
 		_ = h.store.UpdateJobRun(ctx, id, next.Format(time.RFC3339), "")
-		return fmt.Sprintf("Jadwal cron ditambahkan (ID %d): `%s`\nBerikutnya: %s", id, sched, next.Format(time.RFC3339)), nil
+		return fmt.Sprintf("Jadwal cron ditambahkan (ID %d): `%s`\nBerikutnya: %s", id, normSched, next.Format(time.RFC3339)), nil
 
 	case "rm", "remove":
 		id, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64)

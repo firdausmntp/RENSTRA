@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, "feat/**"]
   pull_request:
     branches: [main, master]
 
@@ -14,6 +14,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: true
+      - name: Check max 400 lines per Go file
+        run: |
+          bad=$(find cmd internal tests -name '*.go' -exec awk 'END { if (NR > 400) print FILENAME ":" NR }' {} +)
+          if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
       - name: Run tests
         run: go test -count=1 -timeout 2m ./...
       - name: Run go vet

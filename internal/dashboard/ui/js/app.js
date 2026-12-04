@@ -1,9 +1,9 @@
-import { state, $, $$, api, toast, esc, updateErrBadge } from './api.js?v=1.4.6';
+import { state, $, $$, api, toast, esc, renderSafeMarkdown, updateErrBadge } from './api.js?v=1.5.0';
 import {
   loadOverview, loadLogs, renderLogs, logMatchesFilter, renderLogRowHTML,
   loadSkills, renderSkills, loadMemory, updateMemoryQuotaUI,
-  loadAccounts, loadCronAndSessions, setCronPanelOpen, loadChatPlayground
-} from './views.js?v=1.4.6';
+  loadAccounts, loadCronAndSessions, setCronPanelOpen, setBgJobsPanelOpen, renderSessionsTable, loadChatPlayground
+} from './views.js?v=1.5.0';
 
 function openDrawer(open) {
   $('#sidebar').classList.toggle('open', open);
@@ -206,8 +206,25 @@ function findLogByRow(row) {
 }
 
 $('#log-list')?.addEventListener('click', (e) => {
+  const traceBtn = e.target.closest('[data-trace-turn]');
+  if (traceBtn) {
+    e.stopPropagation();
+    state.traceTurnId = traceBtn.dataset.traceTurn || '';
+    const pill = $('#log-trace-pill');
+    if (pill) {
+      pill.classList.toggle('hidden', !state.traceTurnId);
+      if ($('#log-trace-label')) $('#log-trace-label').textContent = `Turn #${state.traceTurnId}`;
+    }
+    renderLogs();
+    return;
+  }
   const row = e.target.closest('.log-row');
   if (row) openLogDetailModal(findLogByRow(row));
+});
+$('#btn-clear-trace')?.addEventListener('click', () => {
+  state.traceTurnId = '';
+  $('#log-trace-pill')?.classList.add('hidden');
+  renderLogs();
 });
 $('#log-list')?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' || e.key === ' ') {
@@ -244,19 +261,29 @@ $('#btn-log-clear').addEventListener('click', async () => {
 });
 
 function applyTheme(t) {
+  document.documentElement.classList.add('theme-switching');
   state.theme = t === 'dark' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', state.theme);
   localStorage.setItem('renstra_theme', state.theme);
   if ($('#btn-theme')) $('#btn-theme').textContent = state.theme === 'dark' ? 'Light' : 'Dark';
+  requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove('theme-switching')));
 }
 applyTheme(state.theme);
 $('#btn-theme')?.addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
 
-$('#btn-sync-ui')?.addEventListener('click', async () => {
+async function doSyncUI() {
   toast('Syncing UI from GitHub...');
   const res = await api('/api/ui/sync', { method: 'POST' });
   toast(`UI synced (${res.ui_version}). Reloading...`);
   setTimeout(() => window.location.reload(), 600);
+}
+$('#btn-sync-ui')?.addEventListener('click', doSyncUI);
+$('#btn-ui-apply-upd')?.addEventListener('click', doSyncUI);
+$('#btn-reset-ui')?.addEventListener('click', async () => {
+  if (!confirm('Revert to built-in embedded UI?')) return;
+  await api('/api/ui/reset', { method: 'POST' });
+  toast('Reverted to embedded UI. Reloading...');
+  setTimeout(() => window.location.reload(), 500);
 });
 
 $('#skill-filter-tabs')?.addEventListener('click', (e) => {
@@ -470,6 +497,16 @@ function closeCronModal() {
   $('#cron-modal').setAttribute('aria-hidden', 'true');
 }
 $('#btn-cron-toggle')?.addEventListener('click', () => setCronPanelOpen(!state.cronOpen));
+$('#btn-bgjobs-toggle')?.addEventListener('click', () => setBgJobsPanelOpen(!state.bgJobsOpen));
+$('#btn-bgjobs-refresh')?.addEventListener('click', loadCronAndSessions);
+$('#session-search')?.addEventListener('input', renderSessionsTable);
+$('#bgjobs-body')?.addEventListener('click', async (e) => {
+  const id = e.target.dataset.stopBgjob;
+  if (!id || !confirm(`Stop background job "${id}"?`)) return;
+  await api('/api/jobs/stop', { method: 'POST', body: JSON.stringify({ id }) });
+  toast(`Job ${id} stopped`);
+  await loadCronAndSessions();
+});
 $('#btn-cron-new').addEventListener('click', () => openCronModal(null));
 $('#btn-cron-close').addEventListener('click', closeCronModal);
 $('#btn-cron-cancel').addEventListener('click', closeCronModal);
@@ -603,6 +640,13 @@ $('#inp-restore-file')?.addEventListener('change', async (e) => {
   }
 });
 $('#btn-chat-load')?.addEventListener('click', loadChatPlayground);
+$('#chat-pg-sess-pick')?.addEventListener('change', () => {
+  const val = $('#chat-pg-sess-pick')?.value;
+  if (val && $('#chat-pg-id')) {
+    $('#chat-pg-id').value = val;
+    loadChatPlayground();
+  }
+});
 $('#btn-chat-clear')?.addEventListener('click', async () => {
   const cid = Number($('#chat-pg-id')?.value || 1) || 1;
   if (!confirm(`Reset session ${cid}?`)) return;
@@ -618,15 +662,119 @@ $('#form-chat-pg')?.addEventListener('submit', async (e) => {
   const prompt = inp.value.trim();
   if (!prompt) return;
   inp.value = '';
+  const box = $('#chat-pg-messages');
   $('#btn-chat-send').disabled = true;
   $('#chat-pg-status').textContent = model ? `Thinking (${model})...` : 'Thinking...';
+
+  let liveText = '';
+  let liveBody = null;
+  if (box) {
+    box.insertAdjacentHTML('beforeend', `<div class="chat-bubble is-user"><div class="chat-bubble-head mono">User</div><div>${esc(prompt).replace(/\n/g, '<br>')}</div></div>`);
+    const draft = document.createElement('div');
+    draft.className = 'chat-bubble is-assistant';
+    draft.innerHTML = `<div class="chat-bubble-head mono">Assistant <span class="muted" id="chat-pg-live-tag">streaming…</span></div><div id="chat-pg-live-body"><span class="muted">Menunggu respons…</span></div>`;
+    box.appendChild(draft);
+    liveBody = draft.querySelector('#chat-pg-live-body');
+    box.scrollTop = box.scrollHeight;
+  }
+
   try {
-    await api('/api/chat', { method: 'POST', body: JSON.stringify({ chat_id: cid, prompt, model }) });
+    const headers = { 'Content-Type': 'application/json' };
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    const res = await fetch('/api/chat/stream', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ chat_id: cid, prompt, model })
+    });
+    if (res.status === 404 || res.status === 405) {
+      await api('/api/chat', { method: 'POST', body: JSON.stringify({ chat_id: cid, prompt, model }) });
+      await loadChatPlayground();
+      return;
+    }
+    if (!res.ok || !res.body) {
+      let msg = `HTTP ${res.status}`;
+      try { const j = await res.json(); if (j.error) msg = j.error; } catch {}
+      throw new Error(msg);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n\n')) >= 0) {
+        const raw = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        let evName = 'message';
+        let dataStr = '';
+        for (const line of raw.split('\n')) {
+          if (line.startsWith('event:')) evName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataStr += (dataStr ? '\n' : '') + line.slice(5).trim();
+        }
+        if (!dataStr) continue;
+        let payload = {};
+        try { payload = JSON.parse(dataStr); } catch { continue; }
+        if (evName === 'delta' && payload.text) {
+          liveText += payload.text;
+          if (liveBody) liveBody.innerHTML = renderSafeMarkdown(liveText);
+          if (box) box.scrollTop = box.scrollHeight;
+        } else if (evName === 'tool' && payload.name) {
+          $('#chat-pg-status').textContent = `Tool: ${payload.name}…`;
+        } else if (evName === 'status' && payload.phase) {
+          $('#chat-pg-status').textContent = `Status: ${payload.phase}…`;
+        } else if (evName === 'error') {
+          throw new Error(payload.error || 'Stream error');
+        }
+      }
+    }
     await loadChatPlayground();
+  } catch (err) {
+    toast('Chat error: ' + err.message);
+    if (liveBody && !liveText) liveBody.innerHTML = `<span class="muted">Error: ${esc(err.message)}</span>`;
   } finally {
     $('#btn-chat-send').disabled = false;
     $('#chat-pg-status').textContent = 'Ready';
   }
+});
+$('#btn-doctor-fix')?.addEventListener('click', async () => {
+  const res = await api('/api/doctor/fix', { method: 'POST' });
+  const changes = res.changes || [];
+  toast(changes.length ? `Fixed: ${changes.join(', ')}` : 'No config changes needed');
+  await loadOverview();
+});
+function closeSettingsModal() {
+  $('#settings-modal')?.classList.remove('open');
+  $('#settings-modal')?.setAttribute('aria-hidden', 'true');
+}
+$('#btn-open-settings')?.addEventListener('click', async () => {
+  const cfg = await api('/api/config');
+  if ($('#cfg-turn-timeout')) $('#cfg-turn-timeout').value = cfg.max_turn_timeout || '30m0s';
+  if ($('#cfg-max-iters')) $('#cfg-max-iters').value = cfg.max_iterations || 80;
+  if ($('#cfg-compact-th')) $('#cfg-compact-th').value = cfg.compact_threshold ?? 0.75;
+  if ($('#cfg-group-mode')) $('#cfg-group-mode').value = cfg.group_mode || 'always';
+  if ($('#cfg-auto-compact')) $('#cfg-auto-compact').checked = !!cfg.auto_compact;
+  if ($('#cfg-auto-sync-ui')) $('#cfg-auto-sync-ui').checked = !!cfg.auto_sync_ui;
+  $('#settings-modal')?.classList.add('open');
+  $('#settings-modal')?.setAttribute('aria-hidden', 'false');
+});
+$('#btn-settings-close')?.addEventListener('click', closeSettingsModal);
+$('#btn-settings-cancel')?.addEventListener('click', closeSettingsModal);
+$('#form-runtime-settings')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const payload = {
+    max_turn_timeout: $('#cfg-turn-timeout')?.value.trim() || '30m',
+    max_iterations: Number($('#cfg-max-iters')?.value || 80),
+    compact_threshold: Number($('#cfg-compact-th')?.value || 0.75),
+    group_mode: $('#cfg-group-mode')?.value || 'always',
+    auto_compact: !!$('#cfg-auto-compact')?.checked,
+    auto_sync_ui: !!$('#cfg-auto-sync-ui')?.checked
+  };
+  await api('/api/config', { method: 'POST', body: JSON.stringify(payload) });
+  closeSettingsModal();
+  toast('Runtime settings saved & applied live');
+  await Promise.all([loadOverview(), loadChromeMeta()]);
 });
 $('#btn-logout')?.addEventListener('click', () => {
   state.token = '';
@@ -658,18 +806,33 @@ $('#form-auth').addEventListener('submit', async (e) => {
 async function loadChromeMeta() {
   try {
     const ov = await api('/api/overview');
-    $('#sb-version').textContent = ov.version || 'v1.4.5';
+    $('#sb-version').textContent = ov.version || 'v1.5.0';
     $('#sb-uptime').textContent = 'uptime ' + `${Math.floor((ov.uptime_sec || 0) / 3600)}h ${Math.floor(((ov.uptime_sec || 0) % 3600) / 60)}m ${(ov.uptime_sec || 0) % 60}s`;
     if ($('#sb-ui-src')) {
       $('#sb-ui-src').textContent = `ui: ${ov.ui_source || 'embedded'}${ov.ui_version ? ' (' + ov.ui_version + ')' : ''}`;
     }
+    $('#btn-reset-ui')?.classList.toggle('hidden', ov.ui_source !== 'synced');
     $('#top-model').textContent = 'model: ' + (ov.active_model || '—');
     $('#btn-logout')?.classList.toggle('hidden', !ov.auth_required);
     updateErrBadge(ov.error_count || 0);
   } catch {}
 }
 
+async function checkRemoteUIUpdate() {
+  try {
+    const st = await api('/api/ui/status?remote=1');
+    if (st.update_available && st.compatible) {
+      const b = $('#ui-update-banner');
+      if (b) {
+        b.classList.remove('hidden');
+        if ($('#ui-update-lbl')) $('#ui-update-lbl').textContent = `UI ${st.remote_version} ready`;
+      }
+    }
+  } catch {}
+}
+
 const initSeg = window.location.pathname.replace(/^\/+|\/+$/g, '');
 activateTab(ROUTES.includes(initSeg) ? initSeg : 'overview', false);
 if (state.tab !== 'overview') loadChromeMeta();
+setTimeout(checkRemoteUIUpdate, 900);
 connectSSE();

@@ -35,6 +35,29 @@ type FallbackStatusItem struct {
 	Vision        bool   `json:"vision"`
 }
 
+// DoctorCheckItem describes a single diagnostic row returned by /api/doctor.
+type DoctorCheckItem struct {
+	Key    string `json:"key"`
+	Label  string `json:"label"`
+	Value  string `json:"value"`
+	Status string `json:"status"` // "ok", "warn", "error"
+	Hint   string `json:"hint,omitempty"`
+}
+
+// DoctorReport is the structured payload returned by GET /api/doctor.
+type DoctorReport struct {
+	Version      string            `json:"version"`
+	Checks       []DoctorCheckItem `json:"checks"`
+	Warnings     []string          `json:"warnings"`
+	FixableCount int               `json:"fixable_count"`
+}
+
+// ChatStreamHooks bridges live token deltas and tool progress into SSE.
+type ChatStreamHooks struct {
+	OnDelta func(delta string)
+	OnTool  func(name, args string)
+}
+
 // Options wires runtime stores and callbacks into the web dashboard server.
 type Options struct {
 	Addr               string
@@ -59,6 +82,11 @@ type Options struct {
 	RestartService     func(reason string) error
 	SwitchChatModel    func(ctx context.Context, chatID int64, ref string) error
 	RunChat            func(ctx context.Context, chatID int64, prompt string) (string, error)
+	RunChatStream      func(ctx context.Context, chatID int64, prompt string, hooks ChatStreamHooks) (string, error)
+	GetDoctor          func(ctx context.Context) DoctorReport
+	FixDoctor          func() ([]string, error)
+	ListBgJobs         func() any
+	StopBgJob          func(id string) (any, error)
 }
 
 // Server serves the embedded or hot-synced RENSTRA web dashboard and REST/SSE APIs.
@@ -82,7 +110,7 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{opts: opts, embeddedUI: sub}
-	s.reloadUIFS()
+	s.ReloadUIFS()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/overview", s.withAuth(s.handleOverview))
 	mux.HandleFunc("/api/logs", s.withAuth(s.handleLogs))
@@ -113,9 +141,16 @@ func New(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/memory/facts", s.withAuth(s.handleMemoryFacts))
 	mux.HandleFunc("/api/memory/facts/delete", s.withAuth(s.handleMemoryFactDelete))
 	mux.HandleFunc("/api/service/restart", s.withAuth(s.handleServiceRestart))
+	mux.HandleFunc("/api/ui/status", s.withAuth(s.handleUIStatus))
 	mux.HandleFunc("/api/ui/sync", s.withAuth(s.handleUISync))
 	mux.HandleFunc("/api/ui/reset", s.withAuth(s.handleUIReset))
+	mux.HandleFunc("/api/doctor", s.withAuth(s.handleDoctor))
+	mux.HandleFunc("/api/doctor/fix", s.withAuth(s.handleDoctorFix))
+	mux.HandleFunc("/api/config", s.withAuth(s.handleRuntimeConfig))
+	mux.HandleFunc("/api/jobs", s.withAuth(s.handleBgJobsList))
+	mux.HandleFunc("/api/jobs/stop", s.withAuth(s.handleBgJobsStop))
 	mux.HandleFunc("/api/chat", s.withAuth(s.handleChat))
+	mux.HandleFunc("/api/chat/stream", s.withAuth(s.handleChatStream))
 	mux.HandleFunc("/api/backup", s.withAuth(s.handleBackup))
 	mux.HandleFunc("/api/restore", s.withAuth(s.handleRestore))
 	mux.HandleFunc("/api/mcp", s.withAuth(s.handleMCPList))
@@ -224,15 +259,18 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	_, uiSrc, uiVer := s.activeUIFS()
 	var fbCfg []string
 	smartFB := false
+	autoSyncUI := false
 	if s.opts.Config != nil {
 		fbCfg = s.opts.Config.Fallbacks
 		smartFB = s.opts.Config.SmartFallbackEnabled()
+		autoSyncUI = s.opts.Config.Dashboard.AutoSyncEnabled()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":          s.opts.Version,
 		"api_version":      CurrentAPIVersion,
 		"ui_source":        uiSrc,
 		"ui_version":       uiVer,
+		"auto_sync_ui":     autoSyncUI,
 		"uptime_sec":       int64(time.Since(s.opts.StartedAt).Seconds()),
 		"started_at":       s.opts.StartedAt.Format(time.RFC3339),
 		"active_model":     activeModel,
@@ -247,6 +285,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"usage_30d":        monthU,
 		"daily_usage":      daily,
 		"usage_by_model":   byModel,
+		"usage_model_note": "Per-model tracking recorded from v1.4+",
 		"fallbacks":        fallbacks,
 		"fallbacks_config": fbCfg,
 		"smart_fallback":   smartFB,

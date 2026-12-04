@@ -29,9 +29,42 @@ type scheduleSpec struct {
 	dowStar bool
 }
 
+// NormalizeSchedule resolves relative one-shot shorthands like `@in 20m` into
+// a deterministic `@once <RFC3339>` string and validates the schedule.
+func NormalizeSchedule(schedule string, now time.Time, loc *time.Location) (string, time.Time, error) {
+	if loc == nil {
+		loc = time.Local
+	}
+	s := strings.TrimSpace(schedule)
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "@in ") {
+		durStr := strings.TrimSpace(s[4:])
+		d, err := time.ParseDuration(durStr)
+		if err != nil || d < time.Minute {
+			return "", time.Time{}, fmt.Errorf("durasi @in minimal 1m (contoh: @in 15m): %q", s)
+		}
+		target := now.In(loc).Add(d).Truncate(time.Second)
+		return "@once " + target.Format(time.RFC3339), target, nil
+	}
+	if strings.HasPrefix(lower, "@at ") {
+		rawAt := strings.TrimSpace(s[4:])
+		t, err := parseTime(rawAt, loc)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("waktu @at tidak valid (pakai RFC3339 atau YYYY-MM-DD HH:MM): %w", err)
+		}
+		norm := "@once " + t.In(loc).Format(time.RFC3339)
+		return norm, t, nil
+	}
+	next, err := NextAfter(s, now, loc)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return s, next, nil
+}
+
 // NextAfter menghitung waktu eksekusi berikutnya setelah `from`.
-// Mendukung format cron 5 field: min (0-59), hour (0-23), dom (1-31), month (1-12), dow (0-6).
-// Mendukung *, daftar 1,2, rentang 1-5, step */5 dan 0-30/5, serta @hourly, @daily, @weekly.
+// Mendukung format cron 5 field, @hourly/@daily/@weekly, @every <durasi> (min 1m),
+// serta @once/@at <timestamp>.
 func NextAfter(schedule string, from time.Time, loc *time.Location) (time.Time, error) {
 	if loc == nil {
 		loc = from.Location()
@@ -39,7 +72,24 @@ func NextAfter(schedule string, from time.Time, loc *time.Location) (time.Time, 
 			loc = time.Local
 		}
 	}
-	spec, err := parseSchedule(schedule)
+	s := strings.TrimSpace(schedule)
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "@every ") {
+		d, err := time.ParseDuration(strings.TrimSpace(s[7:]))
+		if err != nil || d < time.Minute {
+			return time.Time{}, fmt.Errorf("durasi @every minimal 1m (contoh: @every 15m): %q", s)
+		}
+		return from.In(loc).Add(d), nil
+	}
+	if strings.HasPrefix(lower, "@once ") || strings.HasPrefix(lower, "@at ") {
+		idx := strings.Index(s, " ")
+		t, err := parseTime(strings.TrimSpace(s[idx+1:]), loc)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return t.In(loc), nil
+	}
+	spec, err := parseSchedule(s)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -233,7 +283,9 @@ func parseTime(s string, loc *time.Location) (time.Time, error) {
 	formats := []string{
 		time.RFC3339,
 		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
 		"2006-01-02T15:04:05",
+		"2006-01-02T15:04",
 		time.RFC3339Nano,
 	}
 	for _, f := range formats {
@@ -309,13 +361,22 @@ func Run(ctx context.Context, st *store.Store, loc *time.Location, fire func(con
 
 			fire(ctx, c.job)
 
-			next, err := NextAfter(c.job.Schedule, now, loc)
+			updCtx, updCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			nowStr := now.Format(time.RFC3339)
-			if err != nil {
-				st.DB().ExecContext(ctx, `UPDATE jobs SET last_run_at = ? WHERE id = ?`, nowStr, c.job.ID)
-			} else {
-				st.DB().ExecContext(ctx, `UPDATE jobs SET next_run_at = ?, last_run_at = ? WHERE id = ?`, next.Format(time.RFC3339), nowStr, c.job.ID)
+			lowSched := strings.ToLower(strings.TrimSpace(c.job.Schedule))
+			if strings.HasPrefix(lowSched, "@once ") || strings.HasPrefix(lowSched, "@at ") {
+				_, _ = st.DB().ExecContext(updCtx, `UPDATE jobs SET enabled = 0, last_run_at = ? WHERE id = ?`, nowStr, c.job.ID)
+				updCancel()
+				continue
 			}
+
+			next, err := NextAfter(c.job.Schedule, now, loc)
+			if err != nil {
+				_, _ = st.DB().ExecContext(updCtx, `UPDATE jobs SET last_run_at = ? WHERE id = ?`, nowStr, c.job.ID)
+			} else {
+				_, _ = st.DB().ExecContext(updCtx, `UPDATE jobs SET next_run_at = ?, last_run_at = ? WHERE id = ?`, next.Format(time.RFC3339), nowStr, c.job.ID)
+			}
+			updCancel()
 		}
 	}
 

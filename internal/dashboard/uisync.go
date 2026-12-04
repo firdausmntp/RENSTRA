@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,6 +31,56 @@ type UIManifest struct {
 	Files         []string `json:"files"`
 }
 
+// UIStatus reports active local/synced/embedded UI state and optional remote update check.
+type UIStatus struct {
+	UISource        string `json:"ui_source"`
+	UIVersion       string `json:"ui_version"`
+	RemoteVersion   string `json:"remote_version,omitempty"`
+	RemoteBranch    string `json:"remote_branch,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	Compatible      bool   `json:"compatible"`
+	Error           string `json:"error,omitempty"`
+}
+
+// CompareUIVersion compares two semver strings (e.g. "1.5.0" vs "1.4.6").
+// Returns 1 if a > b, -1 if a < b, 0 if equal.
+func CompareUIVersion(a, b string) int {
+	pa := parseUISemver(a)
+	pb := parseUISemver(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] > pb[i] {
+			return 1
+		}
+		if pa[i] < pb[i] {
+			return -1
+		}
+	}
+	return 0
+}
+
+func parseUISemver(v string) [3]int {
+	v = strings.TrimSpace(strings.TrimPrefix(v, "v"))
+	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+		v = v[:idx]
+	}
+	var out [3]int
+	parts := strings.Split(v, ".")
+	for i := 0; i < len(parts) && i < 3; i++ {
+		out[i], _ = strconv.Atoi(parts[i])
+	}
+	return out
+}
+
+func isManifestCompatible(m UIManifest) bool {
+	if m.MinAPIVersion > CurrentAPIVersion {
+		return false
+	}
+	if m.MaxAPIVersion > 0 && CurrentAPIVersion > m.MaxAPIVersion {
+		return false
+	}
+	return true
+}
+
 // ResolveUIFS selects the active UI filesystem using 3-layer priority:
 // 1. $RENSTRA_HOME/dashboard-ui/ (local override)
 // 2. $RENSTRA_HOME/dashboard-cache/ (synced from GitHub)
@@ -45,14 +96,22 @@ func ResolveUIFS(homeDir string, embedded fs.FS) (fs.FS, string, string) {
 			return os.DirFS(cacheDir), "synced", readManifestVersion(cacheDir)
 		}
 	}
-	ver := ""
-	if raw, err := fs.ReadFile(embedded, "manifest.json"); err == nil {
-		var m UIManifest
-		if json.Unmarshal(raw, &m) == nil {
-			ver = m.UIVersion
-		}
+	return embedded, "embedded", embeddedManifestVersion(embedded)
+}
+
+func embeddedManifestVersion(embedded fs.FS) string {
+	if embedded == nil {
+		return ""
 	}
-	return embedded, "embedded", ver
+	raw, err := fs.ReadFile(embedded, "manifest.json")
+	if err != nil {
+		return ""
+	}
+	var m UIManifest
+	if json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	return m.UIVersion
 }
 
 func hasIndex(dir string) bool {
@@ -72,41 +131,94 @@ func readManifestVersion(dir string) string {
 	return m.UIVersion
 }
 
-// SyncUI downloads the latest compatible dashboard UI files from GitHub into
+func uiCandidateBranches(branch string) []string {
+	br := strings.TrimSpace(branch)
+	if br != "" {
+		return []string{br}
+	}
+	return []string{defaultUIBranch, "feat/core-agent"}
+}
+
+func fetchBestRemoteManifest(ctx context.Context, client *http.Client, repo, branch string) (baseURL, pickedBranch string, manifest UIManifest, raw []byte, err error) {
+	if strings.TrimSpace(repo) == "" {
+		repo = defaultUIRepo
+	}
+	repo = strings.Trim(repo, "/")
+	branches := uiCandidateBranches(branch)
+
+	var bestIncompatErr error
+	var lastErr error
+	foundCompat := false
+
+	for _, br := range branches {
+		candBase := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/internal/dashboard/ui", repo, strings.Trim(br, "/"))
+		data, ferr := fetchUIFile(ctx, client, candBase+"/manifest.json")
+		if ferr != nil {
+			lastErr = ferr
+			continue
+		}
+		var m UIManifest
+		if uerr := json.Unmarshal(data, &m); uerr != nil {
+			lastErr = fmt.Errorf("manifest UI tidak valid di branch %s: %w", br, uerr)
+			continue
+		}
+		if !isManifestCompatible(m) {
+			bestIncompatErr = fmt.Errorf("UI %s butuh API versi %d..%d (binary saat ini API v%d); jalankan renstra update",
+				m.UIVersion, m.MinAPIVersion, m.MaxAPIVersion, CurrentAPIVersion)
+			continue
+		}
+		if !foundCompat || CompareUIVersion(m.UIVersion, manifest.UIVersion) > 0 {
+			foundCompat = true
+			baseURL = candBase
+			pickedBranch = br
+			manifest = m
+			raw = data
+		}
+	}
+	if foundCompat {
+		return baseURL, pickedBranch, manifest, raw, nil
+	}
+	if bestIncompatErr != nil {
+		return "", "", UIManifest{}, nil, bestIncompatErr
+	}
+	if lastErr != nil {
+		return "", "", UIManifest{}, nil, fmt.Errorf("gagal mengambil manifest UI: %w", lastErr)
+	}
+	return "", "", UIManifest{}, nil, errors.New("manifest UI tidak ditemukan")
+}
+
+// CheckUIStatus inspects local/embedded UI version and optionally queries GitHub for updates.
+func CheckUIStatus(ctx context.Context, homeDir string, embedded fs.FS, repo, branch string, checkRemote bool) UIStatus {
+	_, src, ver := ResolveUIFS(homeDir, embedded)
+	st := UIStatus{UISource: src, UIVersion: ver, Compatible: true}
+	if !checkRemote {
+		return st
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	_, pickedBranch, m, _, err := fetchBestRemoteManifest(ctx, client, repo, branch)
+	if err != nil {
+		st.Error = err.Error()
+		if strings.Contains(err.Error(), "butuh API versi") {
+			st.Compatible = false
+		}
+		return st
+	}
+	st.RemoteVersion = m.UIVersion
+	st.RemoteBranch = pickedBranch
+	st.UpdateAvailable = m.UIVersion != "" && CompareUIVersion(m.UIVersion, ver) > 0
+	return st
+}
+
+// SyncUI downloads the newest compatible dashboard UI bundle from GitHub into
 // $RENSTRA_HOME/dashboard-cache/ atomically without rebuilding the Go binary.
 func SyncUI(ctx context.Context, homeDir, repo, branch string) (*UIManifest, error) {
 	if strings.TrimSpace(homeDir) == "" {
 		return nil, errors.New("home directory kosong")
 	}
-	if strings.TrimSpace(repo) == "" {
-		repo = defaultUIRepo
-	}
-	branches := []string{strings.TrimSpace(branch)}
-	if branches[0] == "" {
-		branches = []string{defaultUIBranch, "feat/core-agent"}
-	}
-
 	client := &http.Client{Timeout: 20 * time.Second}
-	var baseURL string
-	var rawManifest []byte
-	var err error
-	for _, br := range branches {
-		baseURL = fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/internal/dashboard/ui", strings.Trim(repo, "/"), strings.Trim(br, "/"))
-		rawManifest, err = fetchUIFile(ctx, client, baseURL+"/manifest.json")
-		if err == nil {
-			break
-		}
-	}
+	baseURL, _, manifest, rawManifest, err := fetchBestRemoteManifest(ctx, client, repo, branch)
 	if err != nil {
-		return nil, fmt.Errorf("gagal mengambil manifest UI: %w", err)
-	}
-	var manifest UIManifest
-	if err := json.Unmarshal(rawManifest, &manifest); err != nil {
-		return nil, fmt.Errorf("manifest UI tidak valid: %w", err)
-	}
-	if manifest.MinAPIVersion > CurrentAPIVersion || (manifest.MaxAPIVersion > 0 && CurrentAPIVersion > manifest.MaxAPIVersion) {
-		return nil, fmt.Errorf("UI %s butuh API versi %d..%d (binary saat ini API v%d); jalankan renstra update",
-			manifest.UIVersion, manifest.MinAPIVersion, manifest.MaxAPIVersion, CurrentAPIVersion)
+		return nil, err
 	}
 	if len(manifest.Files) == 0 {
 		return nil, errors.New("daftar file pada manifest UI kosong")

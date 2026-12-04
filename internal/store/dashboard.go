@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -55,6 +56,19 @@ func (s *Store) UsageHistory(ctx context.Context, days int) ([]DailyUsage, error
 	return out, rows.Err()
 }
 
+func toRFC3339UTC(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC().Format(time.RFC3339)
+		}
+	}
+	return s
+}
+
 // RecentTurns returns the most recent turns ordered newest first.
 func (s *Store) RecentTurns(ctx context.Context, limit int) ([]TurnRecord, error) {
 	if limit <= 0 {
@@ -74,6 +88,8 @@ func (s *Store) RecentTurns(ctx context.Context, limit int) ([]TurnRecord, error
 		if err := rows.Scan(&tr.ID, &tr.ChatID, &tr.Status, &tr.StartedAt, &tr.FinishedAt, &tr.Error); err != nil {
 			return nil, err
 		}
+		tr.StartedAt = toRFC3339UTC(tr.StartedAt)
+		tr.FinishedAt = toRFC3339UTC(tr.FinishedAt)
 		out = append(out, tr)
 	}
 	return out, rows.Err()
@@ -124,6 +140,7 @@ func (s *Store) ListChatsSummary(ctx context.Context, limit int) ([]ChatSummary,
 		if err := rows.Scan(&cs.ChatID, &cs.Model, &cs.MessageCount, &cs.LastAt); err != nil {
 			return nil, err
 		}
+		cs.LastAt = toRFC3339UTC(cs.LastAt)
 		out = append(out, cs)
 	}
 	return out, rows.Err()

@@ -1,6 +1,6 @@
 BINARY  := renstra
 CMD     := ./cmd/renstra
-VERSION ?= v1.2.7
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo v1.5.0)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: all build test vet clean linux-amd64 linux-arm64

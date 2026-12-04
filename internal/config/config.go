@@ -14,6 +14,10 @@ import (
 // Duration exists because yaml.v3 cannot decode "120s" into time.Duration.
 type Duration time.Duration
 
+func (d Duration) MarshalYAML() (any, error) {
+	return time.Duration(d).String(), nil
+}
+
 func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 	var s string
 	if err := value.Decode(&s); err != nil {
@@ -79,6 +83,7 @@ type ToolsConfig struct {
 	SendFile          *bool `yaml:"send_file"`
 	SendTelegram      *bool `yaml:"send_telegram"`
 	TelegramManage    *bool `yaml:"telegram_manage"`
+	Job               *bool `yaml:"job"`
 	AllowPrivateFetch bool  `yaml:"allow_private_web_fetch"`
 }
 
@@ -245,6 +250,8 @@ func (t ToolsConfig) IsEnabled(name string) bool {
 		v = t.SendTelegram
 	case "telegram_manage":
 		v = t.TelegramManage
+	case "job":
+		v = t.Job
 	}
 	if v == nil {
 		return true
@@ -257,6 +264,11 @@ func (a Agent) AutoCompaction() bool {
 		return true
 	}
 	return *a.AutoCompact
+}
+
+// AutoSyncEnabled reports whether background UI hot-sync is enabled.
+func (d DashboardConfig) AutoSyncEnabled() bool {
+	return d.AutoSyncUI != nil && *d.AutoSyncUI
 }
 
 // SmartFallbackEnabled reports whether automatic multi-provider discovery is

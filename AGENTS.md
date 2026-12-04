@@ -184,9 +184,14 @@ $env:CGO_ENABLED="0"; $env:GOOS="linux"; $env:GOARCH="arm64"; go build -o renstr
 
 ---
 
-## 7. Status Rilis & Pengembangan (v1.4.5)
+## 7. Status Rilis & Pengembangan (v1.5.0)
 
-Fitur & pembaruan v1.4.5:
+Fitur & pembaruan v1.5.0:
+1. **Decoupled Web UI Sync Tanpa Rilis Binary (`internal/dashboard/uisync.go`, `cmd/renstra/ui_cmd.go`, `cmd/renstra/dashboard.go`):** Probing manifest semver lintas branch (`main` & `feat/core-agent`), `GET /api/ui/status?remote=1`, `dashboard.auto_sync_ui` background loop, CLI `renstra ui [status|sync|reset]`, perintah `/dashboard sync|reset`, indikator remote update di Dashboard, serta `ReloadUIFS()`.
+2. **Background Job Runner & Cron `@every`/`@once` (`internal/tool/job.go`, `internal/cron/cron.go`, `internal/store/dashboard.go`):** Tool `job` (`start|status|tail|list|stop`) dengan env terisolasi & notifikasi Telegram pasca selesai (`/jobs`), jadwal cron `@every <dur>`, `@once <timestamp>`, `@in <dur>`, `@at <timestamp>` (auto-disable setelah run), serta timestamp RFC3339 UTC konsisten di `RecentTurns` & `ListChatsSummary`.
+3. **Runtime Settings Live, Doctor Auto-Fix & Dashboard `v1.5.0` (`internal/config/settings.go`, `cmd/renstra/doctor.go`, `internal/dashboard/api_system.go`, `internal/dashboard/ui/`):** `FixDoctorConfig` (`renstra doctor --fix` / `/doctor fix` / `POST /api/doctor/fix`), `GET/POST /api/config` + modal Runtime Settings live, SSE Chat Playground (`/api/chat/stream`) dengan Session Picker & Model Selector, filter `#turn_id` di Live Logs, pencarian Session + Background Jobs & `Next Run`/`Last Run`, serta theme switching instan tanpa flash.
+
+Fitur v1.4.5 sebelumnya:
 1. **Anti-Timeout & In-Turn Context Pruning (`internal/agent/context_prune.go`, `internal/tool/terminal.go`, `anthropic`/`google`):** Guard `CanCompact` mencegah panggilan `summarize()` berulang tanpa cut point, observation masking + safe block folding menjaga token turn panjang tetap hemat tanpa memutus pasangan `tool_calls`/`tool`, guard blocking `sleep > 30s` di `terminal`, pemindahan HTTP timeout Anthropic/Google ke `ResponseHeaderTimeout`, serta default `80` iter / `30m` di `setup.go` & menu `/config` (`60m` / `120` iter).
 2. **Loop & Repetition Guard + Streaming Bersih (`internal/agent/loop_guard.go`, `internal/telegram/stream.go`, `internal/tool/tool.go`, `internal/agent/execute.go`):** Deteksi pengulangan eksak, siklus `A↔B`, output tool stagnan, dan narasi asisten berulang + hard-stop; `ResetStepText()` mencegah duplikasi teks saat retry/step baru; supresi balasan akhir duplikat pasca-`send_telegram` (`IsDuplicateDelivery`); blok status `🧭 Langkah`/`⏳` tidak lagi terpotong di 4096 char; serta log `tool_approval` config-allow diturunkan ke `DEBUG` dengan ringkasan argumen.
 3. **Rule Anchoring & Disk Auto-Sync (`internal/agent/rule_guard.go`, `internal/memory/memory.go`, `internal/agent/prompt.go`, `internal/agent/compress.go`):** Injeksi ulang `[PENGINGAT ATURAN AKTIF]` setelah kompaksi, tiap 6 iterasi, dan pasca-output `[untrusted]`; auto-refresh prompt cache via `ModStamp()` saat file memori diedit di disk; serta preservasi aturan/larangan user saat kompaksi.

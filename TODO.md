@@ -4,6 +4,20 @@ Daftar perbaikan, audit keamanan, dan pengembangan fitur antar versi.
 
 ---
 
+## Rilis v1.5.0 (Decoupled UI Hot-Sync, Background Jobs, `@every`/`@once` Cron & Live Runtime Control)
+
+- [x] **Decoupled Web UI Sync Tanpa Rilis Binary (`uisync.go`, `ui_cmd.go`, `dashboard.go`, `telegram_sys.go`)**
+  - **Lokasi:** [`internal/dashboard/uisync.go`](internal/dashboard/uisync.go), [`internal/dashboard/api_system.go`](internal/dashboard/api_system.go), [`cmd/renstra/ui_cmd.go`](cmd/renstra/ui_cmd.go), [`cmd/renstra/dashboard.go`](cmd/renstra/dashboard.go), [`cmd/renstra/telegram_sys.go`](cmd/renstra/telegram_sys.go), [`internal/config/config.go`](internal/config/config.go)
+  - **Fitur:** Seleksi manifest semver lintas branch (`main` & `feat/core-agent`), endpoint `GET /api/ui/status?remote=1`, background auto-sync periodik (`dashboard.auto_sync_ui`), perintah `renstra ui [status|sync|reset]` & `/dashboard sync|reset`, indikator banner update di topbar Dashboard, serta reload live `ReloadUIFS()`.
+- [x] **Background Job Runner (`job` tool & `/jobs`), Cron `@every`/`@once`/`@in` & Konsistensi Timestamp UTC**
+  - **Lokasi:** [`internal/tool/job.go`](internal/tool/job.go), [`internal/tool/terminal.go`](internal/tool/terminal.go), [`internal/cron/cron.go`](internal/cron/cron.go), [`internal/tool/cron.go`](internal/tool/cron.go), [`internal/store/dashboard.go`](internal/store/dashboard.go), [`cmd/renstra/telegram_cron.go`](cmd/renstra/telegram_cron.go)
+  - **Fitur:** Tool `job` (`start|status|tail|list|stop`) dengan isolasi env aman & notifikasi Telegram saat selesai; dukungan schedule `@every <dur>`, `@once <timestamp>`, `@in <dur>`, `@at <timestamp>` dengan auto-disable pasca eksekusi sekali jalan; serta normalisasi timestamp UTC RFC3339 pada tabel Turns & Sessions.
+- [x] **Web Dashboard `v1.5.0`: Runtime Settings, Doctor Auto-Fix, Turn Trace Filter & SSE Chat Streaming**
+  - **Lokasi:** [`internal/config/settings.go`](internal/config/settings.go), [`cmd/renstra/doctor.go`](cmd/renstra/doctor.go), [`internal/dashboard/api_system.go`](internal/dashboard/api_system.go), [`internal/dashboard/ui/`](internal/dashboard/ui/index.html)
+  - **Fitur:** `GET/POST /api/config`, `GET /api/doctor`, `POST /api/doctor/fix` (+ `renstra doctor --fix` & `/doctor fix`), `POST /api/chat/stream` SSE streaming + Session Picker & Model Dropdown, modal Runtime Settings di Overview, filter klik `#turn_id` di Live Logs, pencarian Session + `Next Run`/`Last Run` + panel Background Jobs di Sessions & Cron, serta perpindahan Dark/Light theme bebas flash (`theme-switching`).
+
+---
+
 ## Rilis v1.4.5 (Anti-Timeout In-Turn Context Pruning, Loop & Repetition Guard, Rule Anchoring & `/doctor`)
 
 - [x] **Perbaikan Akar Penyebab Timeout & Ledakan Token Turn Panjang (`context_prune.go`, `terminal.go`, `anthropic`/`google`)**

@@ -29,7 +29,9 @@ type telegramHandler struct {
 	chats         map[int64]*agent.Runner
 	latestVersion string
 	dashAddr      string
+	dashSrv       *dashboard.Server
 	logHub        *dashboard.LogHub
+	jobMgr        *tool.JobManager
 }
 
 func (h *telegramHandler) SetLatestVersion(tag string) {
@@ -276,18 +278,13 @@ func (h *telegramHandler) Handle(ctx context.Context, chatID int64, text string)
 		return h.handleServiceCmd(ctx, chatID, arg)
 
 	case "/doctor":
-		return h.handleDoctorCmd(ctx, chatID)
+		return h.handleDoctorAction(ctx, chatID, arg)
 
 	case "/dashboard":
-		if h.dashAddr == "" {
-			return "📊 Web Dashboard tidak aktif. Jalankan `renstra serve --dashboard-port 8080` untuk mengaktifkannya.", nil
-		}
-		var errCnt, warnCnt int64
-		var buf int
-		if h.logHub != nil {
-			errCnt, warnCnt, buf = h.logHub.Counts()
-		}
-		return fmt.Sprintf("📊 **RENSTRA Web Dashboard**\n• **Listen:** `http://%s`\n• **Log Buffered:** %d entri (`ERROR`: %d, `WARN`: %d)\n• **Kelola:** Live Logs SSE, Skills, Memory/SOUL, Multi-Akun, Cron & Turns.", h.dashAddr, buf, errCnt, warnCnt), nil
+		return h.handleDashboardCmd(ctx, arg)
+
+	case "/jobs":
+		return h.handleJobsCmd(arg)
 
 	case "/memory":
 		if arg != "" {

@@ -22,7 +22,7 @@ func NewCron(s *store.Store, chatID int64) *Cron {
 
 func (t *Cron) Name() string { return "cron" }
 func (t *Cron) Description() string {
-	return "Mengatur tugas terjadwal otomatis (cron). action=list|add|remove|toggle. schedule memakai format cron 5-field (min hour dom month dow) atau @hourly, @daily, @weekly."
+	return "Mengatur tugas terjadwal otomatis (cron). action=list|add|remove|toggle. schedule mendukung cron 5-field, @hourly/@daily/@weekly, interval (@every 15m / @every 2h), atau satu kali (@in 20m / @at 2026-12-04 15:00)."
 }
 func (t *Cron) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","add","remove","toggle"]},"schedule":{"type":"string"},"prompt":{"type":"string"},"id":{"type":"integer"}},"required":["action"]}`)
@@ -68,16 +68,16 @@ func (t *Cron) Execute(ctx context.Context, raw json.RawMessage) (string, error)
 		if in.Schedule == "" || in.Prompt == "" {
 			return "", fmt.Errorf("schedule dan prompt wajib diisi untuk add")
 		}
-		next, err := cron.NextAfter(in.Schedule, time.Now(), time.Local)
+		normSched, next, err := cron.NormalizeSchedule(in.Schedule, time.Now(), time.Local)
 		if err != nil {
 			return "", fmt.Errorf("jadwal cron tidak valid: %w", err)
 		}
-		id, err := t.store.AddJob(ctx, chatID, in.Schedule, in.Prompt)
+		id, err := t.store.AddJob(ctx, chatID, normSched, in.Prompt)
 		if err != nil {
 			return "", err
 		}
 		_ = t.store.UpdateJobRun(ctx, id, next.Format(time.RFC3339), "")
-		return fmt.Sprintf("jadwal berhasil ditambahkan dengan ID %d (%s)", id, in.Schedule), nil
+		return fmt.Sprintf("jadwal berhasil ditambahkan dengan ID %d (%s, next: %s)", id, normSched, next.Format(time.RFC3339)), nil
 
 	case "remove":
 		if in.ID == 0 {

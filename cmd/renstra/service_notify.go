@@ -113,6 +113,9 @@ func notifyRestartReady(
 		reason, version, os.Getpid(), model, provKind, ctxWin/1000,
 		fbCount, smartFB, mcpCount, mcpTools, skillCount, dashLine,
 	)
+	if cfg != nil && (time.Duration(cfg.Agent.MaxTurnTimeout) <= 15*time.Minute || cfg.Agent.MaxIterations < 60) {
+		msg += fmt.Sprintf("\n⚠️ _Config timeout/iterasi masih rendah (%s / %d iter). Jalankan `/doctor fix` agar tugas panjang tidak mudah timeout._", time.Duration(cfg.Agent.MaxTurnTimeout), cfg.Agent.MaxIterations)
+	}
 	for _, cid := range targets {
 		_ = bot.SendMessage(ctx, cid, msg)
 	}

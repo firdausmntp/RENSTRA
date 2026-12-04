@@ -124,6 +124,7 @@ func setupCmd() error {
 	b.WriteString("# Set false untuk mematikan tool tertentu.\n")
 	b.WriteString("tools:\n")
 	b.WriteString("  terminal: true\n")
+	b.WriteString("  job: true\n")
 	b.WriteString("  read_file: true\n")
 	b.WriteString("  write_file: true\n")
 	b.WriteString("  patch: true\n")

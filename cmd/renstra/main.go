@@ -20,7 +20,7 @@ import (
 	"renstra/internal/update"
 )
 
-var version = "v1.4.5"
+var version = "v1.5.0"
 
 func main() {
 	if rel, isNewer := update.PeekCachedUpdate(config.Home(), version); isNewer && rel != nil {
@@ -57,7 +57,12 @@ func main() {
 			os.Exit(1)
 		}
 	case "doctor":
-		if err := doctorCmd(os.Stdout); err != nil {
+		if err := doctorCmd(args[1:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
+	case "ui":
+		if err := uiCmd(args[1:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			os.Exit(1)
 		}
@@ -221,6 +226,7 @@ func chatCmd(args []string) error {
 
 	tools := []tool.Tool{
 		tool.NewTerminal(workspace, 0),
+		tool.NewJob(tool.NewJobManager(workspace, nil)),
 		tool.NewReadFile(workspace),
 		wfTool,
 		patchTool,

@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RENSTRA Control Plane</title>
   <link rel="icon" type="image/svg+xml" href="/logo.svg" />
-  <link rel="stylesheet" href="/styles/tokens.css?v=1.4.6" />
-  <link rel="stylesheet" href="/styles/layout.css?v=1.4.6" />
-  <link rel="stylesheet" href="/styles/components.css?v=1.4.6" />
+  <link rel="stylesheet" href="/styles/tokens.css?v=1.5.0" />
+  <link rel="stylesheet" href="/styles/layout.css?v=1.5.0" />
+  <link rel="stylesheet" href="/styles/components.css?v=1.5.0" />
 </head>
 <body>
   <div class="drawer-backdrop" id="drawer-backdrop"></div>
@@ -79,8 +79,13 @@
         </div>
         <div class="mono" id="sb-uptime">uptime —</div>
         <div class="mono" id="sb-ui-src">ui: embedded</div>
+        <div class="ui-upd-banner hidden" id="ui-update-banner">
+          <span id="ui-update-lbl">UI update available</span>
+          <button class="btn btn-sm btn-primary" id="btn-ui-apply-upd" type="button" style="min-height:22px;padding:2px 7px;font-size:11px;">Update</button>
+        </div>
         <div class="sidebar-actions">
-          <button class="btn btn-sm btn-ghost" id="btn-sync-ui" type="button" title="Sync latest UI from GitHub">Sync UI</button>
+          <button class="btn btn-sm btn-ghost" id="btn-sync-ui" type="button" title="Sync latest UI from GitHub without binary release">Sync UI</button>
+          <button class="btn btn-sm btn-ghost hidden" id="btn-reset-ui" type="button" title="Revert to embedded UI">Reset</button>
           <button class="btn btn-sm btn-ghost" id="btn-theme" type="button" title="Switch color theme">Dark</button>
         </div>
       </div>
@@ -160,6 +165,17 @@
 
         <div class="card">
           <div class="card-head">
+            <h2>Diagnostics &amp; Runtime Controls</h2>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-sm btn-warn hidden" id="btn-doctor-fix" type="button">Auto-Fix Config</button>
+              <button class="btn btn-sm btn-ghost" id="btn-open-settings" type="button">Runtime Settings</button>
+            </div>
+          </div>
+          <div id="ov-doctor-grid" class="health-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
             <h2>Token Consumption by Model (30 Days)</h2>
             <span class="muted">Per-model tracking recorded from v1.4+</span>
           </div>
@@ -213,6 +229,10 @@
                 <button class="btn btn-sm" data-preset="smart_fallback" type="button">Fallbacks</button>
                 <button class="btn btn-sm" data-preset="tool_approval" type="button">Approvals</button>
               </div>
+              <span class="trace-pill hidden" id="log-trace-pill">
+                <span id="log-trace-label">Turn #0</span>
+                <button id="btn-clear-trace" type="button" aria-label="Clear turn trace">&times;</button>
+              </span>
             </div>
           </div>
           <div class="log-stream" id="log-list" role="list"></div>
@@ -381,7 +401,10 @@
 
       <section class="tab-panel" id="tab-cron">
         <div class="card">
-          <div class="card-head"><h2>Active Chats &amp; Topics</h2></div>
+          <div class="card-head">
+            <h2>Active Chats &amp; Topics</h2>
+            <input type="text" id="session-search" class="input mono" placeholder="Filter chat ID or model..." style="max-width:260px;" />
+          </div>
           <div class="table-wrap">
             <table>
               <thead><tr><th>Chat / Topic</th><th>Model</th><th>Messages</th><th>Last Activity (Local)</th><th class="col-actions">Actions</th></tr></thead>
@@ -400,8 +423,24 @@
           </div>
           <div id="cron-panel-body" class="table-wrap hidden" style="margin-top:12px;">
             <table>
-              <thead><tr><th>ID</th><th>Status</th><th>Chat</th><th>Schedule</th><th>Prompt</th><th class="col-actions">Actions</th></tr></thead>
+              <thead><tr><th>ID</th><th>Status</th><th>Chat</th><th>Schedule</th><th>Prompt</th><th>Next Run</th><th>Last Run</th><th class="col-actions">Actions</th></tr></thead>
               <tbody id="cron-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head" style="margin-bottom:0;">
+            <button class="btn btn-ghost btn-sm" id="btn-bgjobs-toggle" type="button" aria-expanded="false" aria-controls="bgjobs-panel-body">
+              <span id="bgjobs-chevron">▸</span>
+              <span>Background Jobs (Runtime)</span>
+              <span class="badge badge-info" id="bgjobs-count-badge">0</span>
+            </button>
+            <button class="btn btn-sm btn-ghost" id="btn-bgjobs-refresh" type="button">Refresh Jobs</button>
+          </div>
+          <div id="bgjobs-panel-body" class="table-wrap hidden" style="margin-top:12px;">
+            <table>
+              <thead><tr><th>ID</th><th>Status</th><th>PID</th><th>Elapsed</th><th>Command</th><th class="col-actions">Actions</th></tr></thead>
+              <tbody id="bgjobs-body"></tbody>
             </table>
           </div>
         </div>
@@ -411,10 +450,13 @@
         <div class="card card-full">
           <div class="chat-toolbar">
             <label class="chat-field mono">Session
-              <input class="input mono" type="number" id="chat-pg-id" value="1" style="width:96px;" />
+              <select class="input mono" id="chat-pg-sess-pick" style="width:190px;" aria-label="Pick active session">
+                <option value="1">DM #1</option>
+              </select>
+              <input class="input mono" type="number" id="chat-pg-id" value="1" style="width:96px;" aria-label="Session chat ID" />
             </label>
             <label class="chat-field mono">Model
-              <select class="input mono" id="chat-pg-model" style="width:240px;">
+              <select class="input mono" id="chat-pg-model" style="width:230px;">
                 <option value="">(Active Session Default)</option>
               </select>
             </label>
@@ -463,7 +505,7 @@
         <form id="form-cron" class="form-stack">
           <input type="hidden" name="id" id="cr-id" value="0" />
           <label>Chat / Topic ID <input class="input mono" type="number" name="chat_id" id="cr-chat" value="1" /></label>
-          <label>Schedule (5-field or @daily) <input class="input mono" name="schedule" id="cr-sched" placeholder="0 9 * * *" required /></label>
+          <label>Schedule (5-field, @daily, @every 15m, @in 20m) <input class="input mono" name="schedule" id="cr-sched" placeholder="0 9 * * * or @every 30m" required /></label>
           <label>Prompt <textarea class="editor" name="prompt" id="cr-prompt" rows="4" required></textarea></label>
           <div class="card-actions">
             <button class="btn btn-ghost" type="button" id="btn-cron-cancel">Cancel</button>
@@ -549,7 +591,41 @@
     </div>
   </div>
 
+  <div class="modal" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title" aria-hidden="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="settings-modal-title">Runtime Settings (config.yaml)</h2>
+        <button class="btn btn-sm btn-ghost" id="btn-settings-close" type="button">Close</button>
+      </div>
+      <div class="modal-body">
+        <form id="form-runtime-settings" class="form-stack">
+          <label>Max Turn Timeout (e.g. 30m, 45m, 1h)
+            <input class="input mono" name="max_turn_timeout" id="cfg-turn-timeout" placeholder="30m0s" required />
+          </label>
+          <label>Max Iterations per Turn (5..500)
+            <input class="input mono" type="number" min="5" max="500" name="max_iterations" id="cfg-max-iters" required />
+          </label>
+          <label>Compaction Threshold (0.30..0.95)
+            <input class="input mono" type="number" step="0.05" min="0.3" max="0.95" name="compact_threshold" id="cfg-compact-th" required />
+          </label>
+          <label>Telegram Group Trigger Mode
+            <select class="input mono" name="group_mode" id="cfg-group-mode">
+              <option value="always">always (reply to all messages)</option>
+              <option value="mention">mention (only @bot, reply, or /cmd)</option>
+            </select>
+          </label>
+          <label style="flex-direction:row;align-items:center;gap:8px;"><input type="checkbox" name="auto_compact" id="cfg-auto-compact" /> Enable Auto-Compaction</label>
+          <label style="flex-direction:row;align-items:center;gap:8px;"><input type="checkbox" name="auto_sync_ui" id="cfg-auto-sync-ui" /> Auto-Sync Dashboard UI from GitHub (no release needed)</label>
+          <div class="card-actions">
+            <button class="btn btn-ghost" type="button" id="btn-settings-cancel">Cancel</button>
+            <button class="btn btn-primary" type="submit">Save &amp; Apply Live</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="/js/app.js?v=1.4.6"></script>
+  <script type="module" src="/js/app.js?v=1.5.0"></script>
 </body>
 </html>

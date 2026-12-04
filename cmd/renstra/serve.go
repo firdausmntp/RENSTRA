@@ -197,8 +197,26 @@ func serveCmd(args []string) error {
 
 	memTool := tool.NewMemory(memStore)
 	memTool.SetFactStore(st)
+	jobMgr := tool.NewJobManager(workspace, func(cid int64, info tool.BgJobInfo, tail string) {
+		icon := "✅"
+		if info.Status != "done" {
+			icon = "⚠️"
+		}
+		msg := fmt.Sprintf("%s **Background Job Selesai** (`%s`)\n• **Status:** `%s` (exit `%d`, `%ds`)\n• **Cmd:** `%s`", icon, info.ID, info.Status, info.ExitCode, info.ElapsedSec, info.Cmd)
+		if tail != "" {
+			if len([]rune(tail)) > 1500 {
+				r := []rune(tail)
+				tail = string(r[len(r)-1500:])
+			}
+			msg += "\n```\n" + tail + "\n```"
+		}
+		nctx, ncancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer ncancel()
+		_ = bot.SendMessage(nctx, cid, msg)
+	})
 	candidates := []tool.Tool{
 		tool.NewTerminal(workspace, 0),
+		tool.NewJob(jobMgr),
 		tool.NewReadFile(workspace),
 		wfTool,
 		patchTool,
@@ -244,6 +262,7 @@ func serveCmd(args []string) error {
 		cfg:             cfg,
 		errLog:          errLog,
 		approvalTimeout: approvalWait,
+		jobMgr:          jobMgr,
 	}
 	runner.Approve = func(actx context.Context, name string, args json.RawMessage) (bool, error) {
 		cid := tool.ChatIDFrom(actx)
@@ -327,13 +346,21 @@ func serveCmd(args []string) error {
 	for _, s := range mcpServers {
 		mcpToolCount += len(s.Tools)
 	}
-	dashAddr := startDashboardServer(ctx, cfg, sflags, home, st, memStore, skillReg, runner, handler, logHub, logger)
+	dashAddr, dashSrv := startDashboardServer(ctx, cfg, sflags, home, st, memStore, skillReg, runner, handler, logHub, logger)
+	handler.dashSrv = dashSrv
 	if dashAddr != "" {
 		handler.dashAddr = dashAddr
 		handler.logHub = logHub
 		fmt.Printf("renstra gateway berjalan (model: %s | dashboard: http://%s). Tekan Ctrl+C untuk berhenti.\n", model, dashAddr)
 	} else {
 		fmt.Printf("renstra gateway berjalan (model: %s). Tekan Ctrl+C untuk berhenti.\n", model)
+	}
+	if time.Duration(cfg.Agent.MaxTurnTimeout) <= 15*time.Minute || cfg.Agent.MaxIterations < 60 {
+		logger.Warn("config_long_horizon_low",
+			"max_turn_timeout", time.Duration(cfg.Agent.MaxTurnTimeout).String(),
+			"max_iterations", cfg.Agent.MaxIterations,
+			"hint", "jalankan `renstra doctor --fix` atau `/doctor fix` agar tugas panjang tidak mudah timeout",
+		)
 	}
 	notifyRestartReady(ctx, bot, st, cfg, home, model, pcfg.Kind, mc.Context, len(mcpServers), mcpToolCount, len(skillReg.Names()), dashAddr)
 	go func() {

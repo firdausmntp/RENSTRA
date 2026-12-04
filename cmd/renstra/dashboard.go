@@ -68,13 +68,13 @@ func parseServeFlags(args []string) (serveFlags, error) {
 	return f, nil
 }
 
-func startDashboardServer(ctx context.Context, cfg *config.Config, flags serveFlags, home string, st *store.Store, mem *memory.Store, skills *skill.Registry, runner *agent.Runner, handler *telegramHandler, logHub *dashboard.LogHub, logger *slog.Logger) string {
+func startDashboardServer(ctx context.Context, cfg *config.Config, flags serveFlags, home string, st *store.Store, mem *memory.Store, skills *skill.Registry, runner *agent.Runner, handler *telegramHandler, logHub *dashboard.LogHub, logger *slog.Logger) (string, *dashboard.Server) {
 	if flags.NoDash {
-		return ""
+		return "", nil
 	}
 	addr, enabled := cfg.DashboardListenAddr(flags.DashPort, flags.DashAddr)
 	if !enabled || addr == "" {
-		return ""
+		return "", nil
 	}
 	token := strings.TrimSpace(cfg.Dashboard.Token)
 	if envTok := strings.TrimSpace(os.Getenv("RENSTRA_DASHBOARD_TOKEN")); envTok != "" {
@@ -141,8 +141,7 @@ func startDashboardServer(ctx context.Context, cfg *config.Config, flags serveFl
 			return nil
 		},
 		ReloadConfig: func(updated *config.Config) {
-			handler.cfg = updated
-			runner.Fallbacks = buildFallbacks(updated)
+			handler.applyConfigLive(updated)
 		},
 		ReloadMCP: func() {
 			mctx, mcancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -176,18 +175,45 @@ func startDashboardServer(ctx context.Context, cfg *config.Config, flags serveFl
 		RunChat: func(rctx context.Context, chatID int64, prompt string) (string, error) {
 			return handler.Handle(agent.WithUnattended(rctx), chatID, prompt)
 		},
+		RunChatStream: func(rctx context.Context, chatID int64, prompt string, hooks dashboard.ChatStreamHooks) (string, error) {
+			return handler.runDashboardChatStream(rctx, chatID, prompt, hooks)
+		},
+		GetDoctor: func(dctx context.Context) dashboard.DoctorReport {
+			return buildStructuredDoctor(dctx, handler.cfg, handler.runner, st, mem, logHub, home, addr)
+		},
+		FixDoctor: func() ([]string, error) {
+			updated, changes, ferr := config.FixDoctorConfig(handler.cfg)
+			if ferr != nil {
+				return nil, ferr
+			}
+			handler.applyConfigLive(updated)
+			return changes, nil
+		},
+		ListBgJobs: func() any {
+			if handler.jobMgr == nil {
+				return []any{}
+			}
+			return handler.jobMgr.List()
+		},
+		StopBgJob: func(id string) (any, error) {
+			if handler.jobMgr == nil {
+				return nil, fmt.Errorf("job manager tidak aktif")
+			}
+			return handler.jobMgr.Stop(id)
+		},
 	})
 	if err != nil {
 		logger.Error("dashboard_init_failed", "addr", addr, "error", err.Error())
-		return ""
+		return "", nil
 	}
 	go func() {
 		if err := srv.Run(ctx); err != nil {
 			logger.Error("dashboard_stopped", "addr", addr, "error", err.Error())
 		}
 	}()
+	startUIAutoSyncLoop(ctx, cfg, home, srv, logger)
 	logger.Info("dashboard_started", "addr", addr, "auth", token != "")
-	return addr
+	return addr, srv
 }
 
 // dashboardCmd runs the Web Dashboard standalone without requiring a Telegram bot token.
@@ -277,6 +303,17 @@ func dashboardCmd(args []string) error {
 			}
 			return nil
 		},
+		GetDoctor: func(dctx context.Context) dashboard.DoctorReport {
+			return buildStructuredDoctor(dctx, cfg, nil, st, memStore, logHub, home, addr)
+		},
+		FixDoctor: func() ([]string, error) {
+			updated, changes, ferr := config.FixDoctorConfig(cfg)
+			if ferr != nil {
+				return nil, ferr
+			}
+			cfg = updated
+			return changes, nil
+		},
 	})
 	if err != nil {
 		return err
@@ -284,6 +321,7 @@ func dashboardCmd(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	startUIAutoSyncLoop(ctx, cfg, home, srv, logger)
 	fmt.Printf("RENSTRA Web Dashboard berjalan di http://%s (Ctrl+C untuk berhenti)\n", addr)
 	return srv.Run(ctx)
 }

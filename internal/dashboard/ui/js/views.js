@@ -1,14 +1,19 @@
 import {
   state, $, api, fmtTok, fmtNum, fmtDur, fmtLocalTime, fmtShortTime, esc, renderSafeMarkdown, updateErrBadge
-} from './api.js?v=1.4.6';
+} from './api.js?v=1.5.0';
 
 export async function loadOverview() {
-  const [ov, turnsData] = await Promise.all([api('/api/overview'), api('/api/turns?limit=10')]);
-  $('#sb-version').textContent = ov.version || 'v1.4.5';
+  const [ov, turnsData, docData] = await Promise.all([
+    api('/api/overview'),
+    api('/api/turns?limit=10'),
+    api('/api/doctor').catch(() => null)
+  ]);
+  $('#sb-version').textContent = ov.version || 'v1.5.0';
   $('#sb-uptime').textContent = 'uptime ' + fmtDur(ov.uptime_sec || 0);
   if ($('#sb-ui-src')) {
     $('#sb-ui-src').textContent = `ui: ${ov.ui_source || 'embedded'}${ov.ui_version ? ' (' + ov.ui_version + ')' : ''}`;
   }
+  $('#btn-reset-ui')?.classList.toggle('hidden', ov.ui_source !== 'synced');
   $('#top-model').textContent = 'model: ' + (ov.active_model || '—');
   $('#ov-model').textContent = ov.active_model || '—';
   $('#ov-provider').textContent = `${ov.provider || '—'} · ctx ${fmtTok(ov.context_window)}`;
@@ -92,6 +97,25 @@ export async function loadOverview() {
       ? '<tr><td colspan="6" class="muted">No per-model token usage recorded yet.</td></tr>'
       : mUsage.map((m) => `<tr><td class="mono"><strong>${esc(m.model)}</strong></td><td class="mono">${fmtNum(m.requests)}</td><td class="mono">${fmtTok(m.tokens_in)}</td><td class="mono">${fmtTok(m.tokens_out)}</td><td class="mono">${fmtTok((m.tokens_in || 0) + (m.tokens_out || 0))}</td><td class="mono">$${(m.cost_usd || 0).toFixed(4)}</td></tr>`).join('');
   }
+
+  const docBox = $('#ov-doctor-grid');
+  if (docBox) {
+    const checks = docData?.checks || [];
+    $('#btn-doctor-fix')?.classList.toggle('hidden', !docData || !docData.fixable_count);
+    docBox.innerHTML = !checks.length
+      ? '<div class="muted">Diagnostics endpoint unavailable on older binary — run <code>renstra update</code> to unlock /doctor &amp; live config editor.</div>'
+      : checks.map((c) => {
+          const bCls = c.status === 'error' ? 'badge-err' : c.status === 'warn' ? 'badge-warn' : 'badge-ok';
+          const lbl = c.status === 'error' ? 'ERR' : c.status === 'warn' ? 'WARN' : 'OK';
+          return `<div class="health-item" title="${esc(c.hint || c.value)}">
+            <div class="health-item-top">
+              <strong style="font-size:12px;">${esc(c.label)}</strong>
+              <span class="badge ${bCls}">${lbl}</span>
+            </div>
+            <div class="health-val mono">${esc(c.value)}</div>
+          </div>`;
+        }).join('');
+  }
 }
 
 export async function loadLogs() {
@@ -103,6 +127,10 @@ export async function loadLogs() {
 
 export function logMatchesFilter(e) {
   if (state.level !== 'ALL' && e.level !== state.level) return false;
+  if (state.traceTurnId) {
+    const tid = e.attrs?.turn_id;
+    if (String(tid ?? '') !== String(state.traceTurnId)) return false;
+  }
   if (state.search) {
     const q = state.search.toLowerCase();
     const msg = (e.message || '').toLowerCase();
@@ -156,8 +184,9 @@ export function renderLogRowHTML(e, logId) {
   if (a.iter) met.push(`iter ${a.iter}`);
   else if (a.iterations && Number(a.iterations) > 1) met.push(`${a.iterations} iters`);
   if (a.masked_tools) met.push(`${a.masked_tools} masked`);
-  if (a.turn_id) met.push(`#${a.turn_id}`);
-  else if (a.chat_id) met.push(`chat ${a.chat_id}`);
+  const turnBtn = a.turn_id
+    ? `<button class="turn-link mono" type="button" data-trace-turn="${esc(a.turn_id)}" title="Filter all logs for turn #${esc(a.turn_id)}">#${esc(a.turn_id)}</button>`
+    : (a.chat_id ? `<span>chat ${esc(a.chat_id)}</span>` : '');
 
   // Meaningful readable subtitle line (error > arg+output > prompt/text preview)
   let subText = '';
@@ -187,7 +216,7 @@ export function renderLogRowHTML(e, logId) {
       <span class="badge badge-lvl ${cls}">${esc(lvl)}</span>
       <span class="mono log-msg">${esc(e.message)}</span>
       <div class="log-ctx">${ctxParts.join('')}</div>
-      <div class="log-metrics mono">${esc(met.join(' · '))}</div>
+      <div class="log-metrics mono">${esc(met.join(' · '))}${met.length && turnBtn ? ' · ' : ''}${turnBtn}</div>
     </div>
     ${subText ? `<div class="log-sub mono ${subErr ? 'is-err' : ''}">${esc(subText)}</div>` : ''}
   </div>`;
@@ -387,30 +416,21 @@ export function setCronPanelOpen(open) {
   if ($('#cron-chevron')) $('#cron-chevron').textContent = state.cronOpen ? '▾' : '▸';
 }
 
-export async function loadCronAndSessions() {
-  const [c, s] = await Promise.all([api('/api/cron'), api('/api/sessions')]);
-  const jobs = c.jobs || [];
-  state.jobs = jobs;
-  if ($('#cron-count-badge')) $('#cron-count-badge').textContent = String(jobs.length);
-  setCronPanelOpen(jobs.length > 0);
-  $('#cron-body').innerHTML = !jobs.length
-    ? '<tr><td colspan="6" class="muted">No cron schedules configured.</td></tr>'
-    : jobs.map((j) => `<tr>
-        <td class="mono">#${j.ID}</td>
-        <td><span class="badge ${j.Enabled ? 'badge-ok' : 'badge-warn'}">${j.Enabled ? 'Active' : 'Paused'}</span></td>
-        <td class="mono">${j.ChatID}</td>
-        <td class="mono">${esc(j.Schedule)}</td>
-        <td class="col-clip" title="${esc(j.Prompt)}">${esc(j.Prompt)}</td>
-        <td class="col-actions">
-          <button class="btn btn-sm btn-ghost" data-edit-cron="${j.ID}" type="button">Edit</button>
-          <button class="btn btn-sm btn-ghost" data-toggle-cron="${j.ID}" data-cron-next="${!j.Enabled}" type="button">${j.Enabled ? 'Pause' : 'Enable'}</button>
-          <button class="btn btn-sm btn-danger" data-del-cron="${j.ID}" type="button">Delete</button>
-        </td>
-      </tr>`).join('');
+export function setBgJobsPanelOpen(open) {
+  state.bgJobsOpen = Boolean(open);
+  $('#bgjobs-panel-body')?.classList.toggle('hidden', !state.bgJobsOpen);
+  $('#btn-bgjobs-toggle')?.setAttribute('aria-expanded', state.bgJobsOpen ? 'true' : 'false');
+  if ($('#bgjobs-chevron')) $('#bgjobs-chevron').textContent = state.bgJobsOpen ? '▾' : '▸';
+}
 
-  const sess = s.sessions || [];
+export function renderSessionsTable() {
+  const q = ($('#session-search')?.value || '').trim().toLowerCase();
+  const sess = (state.sessionsCache || []).filter((x) => {
+    if (!q) return true;
+    return String(x.chat_id).toLowerCase().includes(q) || String(x.model || '').toLowerCase().includes(q);
+  });
   $('#sessions-body').innerHTML = !sess.length
-    ? '<tr><td colspan="5" class="muted">No active sessions.</td></tr>'
+    ? '<tr><td colspan="5" class="muted">No matching active sessions.</td></tr>'
     : sess.map((x) => {
         const isGroup = Number(x.chat_id) < 0;
         const kindBadge = isGroup ? '<span class="badge badge-info">Group</span>' : '<span class="badge">DM</span>';
@@ -428,6 +448,56 @@ export async function loadCronAndSessions() {
       }).join('');
 }
 
+export async function loadCronAndSessions() {
+  const [c, s, j] = await Promise.all([
+    api('/api/cron'),
+    api('/api/sessions'),
+    api('/api/jobs').catch(() => ({ jobs: [] }))
+  ]);
+  const jobs = c.jobs || [];
+  state.jobs = jobs;
+  if ($('#cron-count-badge')) $('#cron-count-badge').textContent = String(jobs.length);
+  setCronPanelOpen(jobs.length > 0);
+  $('#cron-body').innerHTML = !jobs.length
+    ? '<tr><td colspan="8" class="muted">No cron schedules configured.</td></tr>'
+    : jobs.map((job) => `<tr>
+        <td class="mono">#${job.ID}</td>
+        <td><span class="badge ${job.Enabled ? 'badge-ok' : 'badge-warn'}">${job.Enabled ? 'Active' : 'Paused'}</span></td>
+        <td class="mono">${job.ChatID}</td>
+        <td class="mono">${esc(job.Schedule)}</td>
+        <td class="col-clip" title="${esc(job.Prompt)}">${esc(job.Prompt)}</td>
+        <td class="muted mono">${esc(fmtLocalTime(job.NextRunAt))}</td>
+        <td class="muted mono">${esc(fmtLocalTime(job.LastRunAt))}</td>
+        <td class="col-actions">
+          <button class="btn btn-sm btn-ghost" data-edit-cron="${job.ID}" type="button">Edit</button>
+          <button class="btn btn-sm btn-ghost" data-toggle-cron="${job.ID}" data-cron-next="${!job.Enabled}" type="button">${job.Enabled ? 'Pause' : 'Enable'}</button>
+          <button class="btn btn-sm btn-danger" data-del-cron="${job.ID}" type="button">Delete</button>
+        </td>
+      </tr>`).join('');
+
+  state.sessionsCache = s.sessions || [];
+  renderSessionsTable();
+
+  const bgJobs = j.jobs || [];
+  if ($('#bgjobs-count-badge')) $('#bgjobs-count-badge').textContent = String(bgJobs.length);
+  if (bgJobs.some((x) => x.status === 'running')) setBgJobsPanelOpen(true);
+  if ($('#bgjobs-body')) {
+    $('#bgjobs-body').innerHTML = !bgJobs.length
+      ? '<tr><td colspan="6" class="muted">No runtime background jobs recorded.</td></tr>'
+      : bgJobs.map((bj) => {
+          const stCls = bj.status === 'running' ? 'badge-info' : bj.status === 'done' ? 'badge-ok' : 'badge-err';
+          return `<tr>
+            <td class="mono">${esc(bj.id)}</td>
+            <td><span class="badge ${stCls}">${esc(bj.status)}</span></td>
+            <td class="mono">${bj.pid}</td>
+            <td class="mono">${bj.elapsed_sec}s</td>
+            <td class="col-clip mono" title="${esc(bj.cmd)}">${esc(bj.cmd)}</td>
+            <td class="col-actions">${bj.status === 'running' ? `<button class="btn btn-sm btn-danger" data-stop-bgjob="${esc(bj.id)}" type="button">Stop</button>` : `<span class="muted mono">exit ${bj.exit_code}</span>`}</td>
+          </tr>`;
+        }).join('');
+  }
+}
+
 export async function loadChatPlayground() {
   const cid = Number($('#chat-pg-id')?.value || 1) || 1;
   const box = $('#chat-pg-messages');
@@ -437,11 +507,26 @@ export async function loadChatPlayground() {
     api('/api/accounts').catch(() => ({})),
     api('/api/sessions').catch(() => ({ sessions: [] }))
   ]);
+  const sessList = sessData.sessions || [];
+  const sessPick = $('#chat-pg-sess-pick');
+  if (sessPick) {
+    const seenIds = new Set();
+    const opts = [];
+    for (const s of sessList) {
+      seenIds.add(String(s.chat_id));
+      const kind = Number(s.chat_id) < 0 ? 'Group' : 'DM';
+      opts.push(`<option value="${s.chat_id}" ${Number(s.chat_id) === cid ? 'selected' : ''}>${kind} ${s.chat_id} (${fmtNum(s.message_count)} msgs)</option>`);
+    }
+    if (!seenIds.has(String(cid))) {
+      opts.unshift(`<option value="${cid}" selected>Session ${cid}</option>`);
+    }
+    sessPick.innerHTML = opts.join('');
+  }
   const sel = $('#chat-pg-model');
   if (sel) {
     const prev = sel.value;
     const opts = acc.model_options || (acc.models || []).map((m) => ({ ref: m, label: m }));
-    const curSess = (sessData.sessions || []).find((x) => Number(x.chat_id) === cid);
+    const curSess = sessList.find((x) => Number(x.chat_id) === cid);
     const preferred = prev || curSess?.model || acc.default_model || '';
     sel.innerHTML = `<option value="">Default (${esc(acc.default_model || 'active')})</option>` +
       opts.map((o) => `<option value="${esc(o.ref)}" ${o.ref === preferred ? 'selected' : ''}>${esc(o.label)}</option>`).join('');

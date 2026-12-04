@@ -118,7 +118,11 @@ func (t *Terminal) Execute(ctx context.Context, args json.RawMessage) (string, e
 }
 
 func (t *Terminal) env() []string {
-	keys := append(append([]string{}, defaultEnvKeys...), t.extraEnv...)
+	return buildCleanEnv(t.extraEnv)
+}
+
+func buildCleanEnv(extra []string) []string {
+	keys := append(append([]string{}, defaultEnvKeys...), extra...)
 	env := make([]string, 0, len(keys))
 	seen := map[string]bool{}
 	for _, k := range keys {

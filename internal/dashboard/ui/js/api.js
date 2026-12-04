@@ -5,6 +5,7 @@ export const state = {
   paused: false,
   logs: [],
   filteredLogs: [],
+  traceTurnId: '',
   skills: [],
   skillFilter: 'all',
   skillPage: 1,
@@ -12,6 +13,8 @@ export const state = {
   memTab: 'soul',
   memMeta: { soul: [0, 4000], memory: [0, 2200], user: [0, 1375] },
   cronOpen: false,
+  bgJobsOpen: false,
+  sessionsCache: [],
   theme: localStorage.getItem('renstra_theme') || 'light',
   token: localStorage.getItem('renstra_dash_token') || ''
 };
